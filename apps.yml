@@ -169,6 +169,7 @@ apps:
     setup: |
       redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes
       command -v yarn >/dev/null 2>&1 || npm install -g yarn
+      yarn install --immutable || yarn install
     command: |
       (cd actioncable && bundle exec rake test) &&
       (cd actionpack && bundle exec rake test TEST="test/dispatch/system_testing/*_test.rb") &&
