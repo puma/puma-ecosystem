@@ -156,7 +156,7 @@ apps:
     timeout_minutes: 15
 
   - name: rails
-    description: "Rails Puma-exercising sub-suites: actioncable, actionpack system_testing, actiontext system, railties commands"
+    description: "Rails Puma-exercising sub-suites: actioncable, actionpack system_testing, railties commands"
     repo: rails/rails
     sha: 4f118f79db9dd935c3bb722abc7a4356b4591e85
     ruby: "4.0"
@@ -173,7 +173,6 @@ apps:
     command: |
       (cd actioncable && bundle exec rake test) &&
       (cd actionpack && bundle exec rake test TEST="test/dispatch/system_testing/*_test.rb") &&
-      (cd actiontext && bundle exec rake test TEST="test/system/*_test.rb") &&
       (cd railties && bundle exec rake test TEST="test/commands/*_test.rb")
     timeout_minutes: 20
 

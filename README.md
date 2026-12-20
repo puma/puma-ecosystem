@@ -17,7 +17,7 @@ Defined in [`apps.yml`](apps.yml):
 | `rackup` | `rack/rackup` test suite + live `rackup -s puma` boot & HTTP smoke test |
 | `solid-queue` | Minimal Rails app with 2 Puma workers + `solid_queue` plugin in fork mode: job execution + clean `pumactl stop` shutdown |
 | `lobsters` | `lobsters/lobsters` feature specs + live `bin/puma` boot & HTTP smoke checks |
-| `rails` | `rails/rails` Puma-exercising sub-suites (`actioncable`, `actionpack/test/dispatch/system_testing`, `actiontext/test/system`, `railties/test/commands`) |
+| `rails` | `rails/rails` Puma-exercising sub-suites (`actioncable`, `actionpack/test/dispatch/system_testing`, `railties/test/commands`) |
 | `once-campfire` | `basecamp/once-campfire` Rails system tests (`test:system`) over headless Chrome + Puma |
 | `fizzy` | `basecamp/fizzy` Rails system tests (`test:system`, SQLite mode) over headless Chrome + Puma |
 
