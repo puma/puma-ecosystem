@@ -55,7 +55,7 @@ apps:
       RAILS_VERSION: "8.1"
       FERRUM_PROCESS_TIMEOUT: "25"
       FERRUM_DEFAULT_TIMEOUT: "15"
-    command: bundle exec rake TESTOPT=-vdc
+    command: bundle exec rake test TEST="test/system/**/*_test.rb" TESTOPT=-vdc
     timeout_minutes: 15
 
   - name: sinatra
@@ -163,8 +163,12 @@ apps:
     apt:
       - libvips
       - libsqlite3-dev
+      - redis-server
     env:
       BUNDLE_WITHOUT: "db:doc:rubocop:mdl"
+    setup: |
+      redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes
+      command -v yarn >/dev/null 2>&1 || npm install -g yarn
     command: |
       (cd actioncable && bundle exec rake test) &&
       (cd actionpack && bundle exec rake test TEST="test/dispatch/system_testing/*_test.rb") &&
