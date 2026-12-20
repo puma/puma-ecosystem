@@ -1,0 +1,22 @@
+default: &default
+  adapter: sqlite3
+  pool: 10
+  timeout: 5000
+
+development:
+  primary:
+    <<: *default
+    database: storage/primary.sqlite3
+  queue:
+    <<: *default
+    database: storage/queue.sqlite3
+    migrations_paths: db/queue_migrate
+
+production:
+  primary:
+    <<: *default
+    database: storage/primary.sqlite3
+  queue:
+    <<: *default
+    database: storage/queue.sqlite3
+    migrations_paths: db/queue_migrate

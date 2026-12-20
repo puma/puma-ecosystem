@@ -1,0 +1,15 @@
+default: &default
+  dispatchers:
+    - polling_interval: 0.2
+      batch_size: 100
+  workers:
+    - queues: "*"
+      threads: 2
+      processes: 1
+      polling_interval: 0.1
+
+development:
+  <<: *default
+
+production:
+  <<: *default

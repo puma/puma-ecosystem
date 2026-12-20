@@ -1,0 +1,286 @@
+name: Puma Ecosystem CI
+
+on:
+  schedule:
+    # Weekly baseline run against puma/puma@main (Mondays at 06:00 UTC)
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      puma_ref:
+        description: "Puma git ref to test (branch, tag like v8.2.0, commit SHA, or HEAD)"
+        required: false
+        default: "main"
+        type: string
+      baseline_ref:
+        description: "Optional baseline Puma ref for A/B comparison on failures (e.g. main or v8.2.0)"
+        required: false
+        default: ""
+        type: string
+      apps:
+        description: "Optional comma-separated list of target names from apps.yml (empty = all)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      puma_ref: ${{ steps.build.outputs.puma_ref }}
+      puma_checkout_ref: ${{ steps.build.outputs.puma_checkout_ref }}
+      baseline_ref: ${{ steps.build.outputs.baseline_ref }}
+      baseline_checkout_ref: ${{ steps.build.outputs.baseline_checkout_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build matrix from apps.yml
+        id: build
+        env:
+          INPUT_PUMA_REF: ${{ inputs.puma_ref }}
+          INPUT_BASELINE_REF: ${{ inputs.baseline_ref }}
+          INPUT_APPS: ${{ inputs.apps }}
+        run: |
+          ruby -ryaml -rjson -e '
+            apps = YAML.load_file("apps.yml").fetch("apps")
+            filter = ENV["INPUT_APPS"].to_s.split(",").map(&:strip).reject(&:empty?)
+            unless filter.empty?
+              unknown = filter - apps.map { |a| a["name"] }
+              abort "Unknown app(s): #{unknown.join(", ")}" unless unknown.empty?
+              apps = apps.select { |a| filter.include?(a["name"]) }
+            end
+
+            matrix = apps.map do |a|
+              {
+                name: a.fetch("name"),
+                repo: a["repo"].to_s,
+                sha: a["sha"].to_s,
+                ruby: (a["ruby"] || "3.4").to_s,
+                go: !!a["go"],
+                bun: !!a["bun"],
+                apt: Array(a["apt"]).join(" "),
+                timeout_minutes: (a["timeout_minutes"] || 15).to_i
+              }
+            end
+
+            puma_ref = ENV["INPUT_PUMA_REF"].to_s.strip
+            puma_ref = "main" if puma_ref.empty?
+            puma_checkout_ref = puma_ref == "HEAD" ? "" : puma_ref
+
+            baseline_ref = ENV["INPUT_BASELINE_REF"].to_s.strip
+            baseline_checkout_ref = baseline_ref == "HEAD" ? "" : baseline_ref
+
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |f|
+              f.puts "matrix=#{JSON.generate(matrix)}"
+              f.puts "puma_ref=#{puma_ref}"
+              f.puts "puma_checkout_ref=#{puma_checkout_ref}"
+              f.puts "baseline_ref=#{baseline_ref}"
+              f.puts "baseline_checkout_ref=#{baseline_checkout_ref}"
+            end
+          '
+
+  test:
+    name: ${{ matrix.name }} (${{ needs.plan.outputs.puma_ref }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Checkout puma-ecosystem
+        uses: actions/checkout@v4
+        with:
+          path: ecosystem
+
+      - name: Checkout puma/puma (${{ needs.plan.outputs.puma_ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: puma/puma
+          ref: ${{ needs.plan.outputs.puma_checkout_ref }}
+          path: puma
+
+      - name: Checkout ${{ matrix.repo }}
+        if: matrix.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+          path: target
+
+      - name: Install system packages
+        if: matrix.apt != ''
+        run: |
+          if [[ " ${{ matrix.apt }} " == *" libmysqlclient-dev "* ]]; then
+            sudo apt-get purge -y mysql-server mysql-server-core || true
+          fi
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ${{ matrix.apt }}
+
+      - name: Set up Ruby ${{ matrix.ruby }}
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+
+      - name: Set up Go
+        if: matrix.go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: target/go.mod
+
+      - name: Set up Bun
+        if: matrix.bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Run ${{ matrix.name }} against puma@${{ needs.plan.outputs.puma_ref }}
+        id: candidate
+        continue-on-error: true
+        run: |
+          ARGS=("${{ matrix.name }}" --puma-path "$GITHUB_WORKSPACE/puma")
+          if [ -n "${{ matrix.repo }}" ]; then
+            ARGS+=(--workdir "$GITHUB_WORKSPACE/target")
+          fi
+          "$GITHUB_WORKSPACE/ecosystem/bin/run-app" "${ARGS[@]}"
+
+      - name: Checkout baseline puma/puma (${{ needs.plan.outputs.baseline_ref }})
+        if: >-
+          steps.candidate.outcome == 'failure' &&
+          needs.plan.outputs.baseline_ref != '' &&
+          needs.plan.outputs.baseline_ref != needs.plan.outputs.puma_ref
+        uses: actions/checkout@v4
+        with:
+          repository: puma/puma
+          ref: ${{ needs.plan.outputs.baseline_checkout_ref }}
+          path: puma-baseline
+
+      - name: A/B re-run ${{ matrix.name }} against baseline puma@${{ needs.plan.outputs.baseline_ref }}
+        id: baseline
+        if: >-
+          steps.candidate.outcome == 'failure' &&
+          needs.plan.outputs.baseline_ref != '' &&
+          needs.plan.outputs.baseline_ref != needs.plan.outputs.puma_ref
+        continue-on-error: true
+        run: |
+          ARGS=("${{ matrix.name }}" --puma-path "$GITHUB_WORKSPACE/puma-baseline")
+          if [ -n "${{ matrix.repo }}" ]; then
+            ARGS+=(--workdir "$GITHUB_WORKSPACE/target")
+          fi
+          "$GITHUB_WORKSPACE/ecosystem/bin/run-app" "${ARGS[@]}"
+
+      - name: Classify outcome
+        id: classify
+        if: always()
+        env:
+          TARGET_NAME: ${{ matrix.name }}
+          CANDIDATE_OUTCOME: ${{ steps.candidate.outcome }}
+          BASELINE_OUTCOME: ${{ steps.baseline.outcome }}
+          PUMA_REF: ${{ needs.plan.outputs.puma_ref }}
+          BASELINE_REF: ${{ needs.plan.outputs.baseline_ref }}
+        run: |
+          mkdir -p results
+          ruby -rjson -e '
+            candidate = ENV["CANDIDATE_OUTCOME"]
+            baseline = ENV["BASELINE_OUTCOME"]
+            classification =
+              if candidate == "success"
+                "pass"
+              elsif baseline == "success"
+                "regression"
+              elsif baseline == "failure"
+                "pre-existing"
+              else
+                "fail"
+              end
+
+            result = {
+              name: ENV["TARGET_NAME"],
+              puma_ref: ENV["PUMA_REF"],
+              baseline_ref: ENV["BASELINE_REF"],
+              candidate_outcome: candidate,
+              baseline_outcome: baseline,
+              classification: classification
+            }
+            File.write("results/#{ENV["TARGET_NAME"]}.json", JSON.pretty_generate(result))
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| f.puts "classification=#{classification}" }
+
+            case classification
+            when "pre-existing"
+              puts "::warning::#{ENV["TARGET_NAME"]} failed on both #{ENV["PUMA_REF"]} and baseline #{ENV["BASELINE_REF"]} (pre-existing failure)"
+            when "regression"
+              puts "::error::REGRESSION: #{ENV["TARGET_NAME"]} failed on #{ENV["PUMA_REF"]} but passed on baseline #{ENV["BASELINE_REF"]}"
+            when "fail"
+              puts "::error::#{ENV["TARGET_NAME"]} failed on #{ENV["PUMA_REF"]}"
+            end
+          '
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.name }}
+          path: results/${{ matrix.name }}.json
+          retention-days: 7
+
+      - name: Enforce result
+        if: steps.classify.outputs.classification == 'regression' || steps.classify.outputs.classification == 'fail'
+        run: exit 1
+
+  summary:
+    name: Ecosystem Summary
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+
+      - name: Write job summary
+        env:
+          PUMA_REF: ${{ needs.plan.outputs.puma_ref }}
+          BASELINE_REF: ${{ needs.plan.outputs.baseline_ref }}
+        run: |
+          ruby -rjson -e '
+            files = Dir.glob("results/*.json").sort
+            rows = files.map { |f| JSON.parse(File.read(f)) }
+            has_baseline = !ENV["BASELINE_REF"].to_s.empty?
+
+            icons = {
+              "pass" => "PASS",
+              "regression" => "REGRESSION",
+              "pre-existing" => "PRE-EXISTING",
+              "fail" => "FAIL"
+            }
+
+            File.open(ENV.fetch("GITHUB_STEP_SUMMARY"), "a") do |out|
+              out.puts "## Puma Ecosystem CI Summary"
+              out.puts
+              out.puts "- **Puma ref**: `#{ENV["PUMA_REF"]}`"
+              out.puts "- **Baseline ref**: `#{ENV["BASELINE_REF"]}`" if has_baseline
+              out.puts
+
+              if has_baseline
+                out.puts "| Target | `#{ENV["PUMA_REF"]}` | `#{ENV["BASELINE_REF"]}` | Status |"
+                out.puts "| --- | --- | --- | --- |"
+                rows.each do |r|
+                  base = r["baseline_outcome"].to_s.empty? || r["baseline_outcome"] == "skipped" ? "—" : r["baseline_outcome"]
+                  out.puts "| `#{r["name"]}` | #{r["candidate_outcome"]} | #{base} | **#{icons[r["classification"]] || r["classification"]}** |"
+                end
+              else
+                out.puts "| Target | `#{ENV["PUMA_REF"]}` | Status |"
+                out.puts "| --- | --- | --- |"
+                rows.each do |r|
+                  out.puts "| `#{r["name"]}` | #{r["candidate_outcome"]} | **#{icons[r["classification"]] || r["classification"]}** |"
+                end
+              end
+            end
+          '

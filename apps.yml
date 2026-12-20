@@ -1,0 +1,210 @@
+# Ecosystem test targets for Puma.
+#
+# Each entry defines either:
+# - an external OSS repository pinned to a known-green commit SHA,
+# - a local fixture in fixtures/, or
+# - both (e.g., building an external proxy binary and running a local harness against Puma).
+#
+# Fields:
+#   name            Unique target identifier (used in GHA matrix and `apps` filter)
+#   description     What Puma surface this target exercises
+#   repo            Optional GitHub owner/repo to check out
+#   sha             Pinned commit SHA for `repo`
+#   fixture         Optional local fixture directory relative to repo root
+#   ruby            Ruby version for GitHub Actions (default: "3.4")
+#   go              Optional boolean; sets up Go from `go.mod` in `repo`
+#   bun             Optional boolean; sets up Bun in GitHub Actions
+#   apt             Optional list of apt packages for Ubuntu runners
+#   gemfile         Optional Gemfile filename (defaults to Gemfile or gems.rb)
+#   env             Optional map of environment variables for the test run
+#   setup           Optional shell command run in `repo` checkout before bundling
+#   command         Test command executed under BUNDLE_GEMFILE=Gemfile.puma_ci
+#   timeout_minutes Optional GHA job timeout (default: 15)
+
+apps:
+  - name: thruster
+    description: "Basecamp Thruster HTTP/2 proxy in front of real Puma (framing, headers, keep-alive, streaming, compression)"
+    repo: basecamp/thruster
+    sha: 26cdf9ef7f74c4ff7e5ea27a6ab81d15dfc790fa
+    fixture: fixtures/thruster
+    ruby: "3.4"
+    go: true
+    setup: go build -o "$FIXTURE_DIR/thruster" ./cmd/thrust
+    command: bundle exec ruby test_thruster.rb
+    timeout_minutes: 10
+
+  - name: capybara
+    description: "Capybara Puma server integration & headless Chrome specs"
+    repo: teamcapybara/capybara
+    sha: d9ae2d5b49aa0849205a86d2ac104cc4126e42c5
+    ruby: "3.4"
+    env:
+      HEADLESS: "true"
+      NOKOGIRI_USE_SYSTEM_LIBRARIES: "true"
+      RUBYOPTS: "--disable-did-you-mean"
+    command: bundle exec rspec spec/server_spec.rb
+    timeout_minutes: 10
+
+  - name: turbo-rails
+    description: "Turbo Rails system tests exercising Turbo Streams and ActionCable over Puma"
+    repo: hotwired/turbo-rails
+    sha: 4fcb9634c428ebfdf2f77d22874231f93f515e90
+    ruby: "3.4"
+    bun: true
+    env:
+      RAILS_VERSION: "8.1"
+      FERRUM_PROCESS_TIMEOUT: "25"
+      FERRUM_DEFAULT_TIMEOUT: "15"
+    command: bundle exec rake TESTOPT=-vdc
+    timeout_minutes: 15
+
+  - name: sinatra
+    description: "Sinatra real-TCP integration tests (streaming, chunking, headers) against Puma"
+    repo: sinatra/sinatra
+    sha: 2e3f79139154b8bfdaad7ad516f35dcb0e70446a
+    ruby: "3.4"
+    apt:
+      - libxml2-dev
+      - libxslt-dev
+      - libyaml-dev
+      - pkg-config
+    command: bundle exec ruby -Itest test/integration_test.rb
+    timeout_minutes: 10
+
+  - name: rackup
+    description: "Rackup unit suite plus live `rackup -s puma` handler boot & HTTP smoke test"
+    repo: rack/rackup
+    sha: f3fa1d6ada90e9e7aa1f712488ddde87ea2a2075
+    ruby: "3.4"
+    gemfile: gems.rb
+    command: |
+      bundle exec rake test &&
+      bundle exec ruby -rnet/http -rsocket -e '
+        port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
+        pid = Process.spawn(
+          "bundle", "exec", "rackup", "-s", "puma", "-o", "127.0.0.1", "-p", port.to_s,
+          "-b", "run ->(_env) { [200, { \"content-type\" => \"text/plain\" }, [\"ok from rackup+puma\"]] }"
+        )
+        begin
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+          res = nil
+          loop do
+            begin
+              res = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/"))
+              break
+            rescue Errno::ECONNREFUSED, Errno::ECONNRESET
+              raise "Timed out waiting for rackup -s puma" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+              sleep 0.1
+            end
+          end
+          raise "Unexpected status: #{res.code}" unless res.code == "200"
+          puts "rackup -s puma responded HTTP #{res.code} (#{res.body.bytesize} bytes)"
+        ensure
+          Process.kill("TERM", pid) rescue nil
+          Process.waitpid(pid) rescue nil
+        end
+      '
+    timeout_minutes: 10
+
+  - name: solid-queue
+    description: "Rails + Solid Queue Puma plugin (2 workers, fork mode): job execution + clean pumactl stop shutdown"
+    fixture: fixtures/solid-queue
+    ruby: "3.4"
+    command: bundle exec ruby test_shutdown.rb
+    timeout_minutes: 10
+
+  - name: lobsters
+    description: "Lobsters Rails app: feature specs plus live bin/puma boot & HTTP smoke checks"
+    repo: lobsters/lobsters
+    sha: 4db13e62bedac9e8fb8af946d642cbd3c9ea0a60
+    ruby: "4.0.10"
+    apt:
+      - libvips
+    env:
+      RAILS_ENV: "test"
+    setup: |
+      cp .github/workflows/check/* config/
+      cp config/database.yml.sample config/database.yml
+    command: |
+      bundle exec rails db:drop db:schema:load db:migrate &&
+      bundle exec rspec spec/features &&
+      bundle exec ruby -rnet/http -rsocket -e '
+        port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
+        pid = Process.spawn({ "RAILS_ENV" => "test" }, "bundle", "exec", "puma", "-C", "config/puma.rb", "-b", "tcp://127.0.0.1:#{port}")
+        begin
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 25
+          loop do
+            begin
+              res = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/"))
+              raise "Unexpected / status: #{res.code}" unless res.code == "200"
+              break
+            rescue Errno::ECONNREFUSED, Errno::ECONNRESET, EOFError
+              raise "Timed out waiting for Lobsters on Puma" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+              sleep 0.2
+            end
+          end
+          %w[/newest /login].each do |path|
+            res = Net::HTTP.get_response(URI("http://127.0.0.1:#{port}#{path}"))
+            raise "Unexpected #{path} status: #{res.code}" unless res.code == "200"
+          end
+          puts "Lobsters on Puma responded HTTP 200 on /, /newest, /login"
+        ensure
+          Process.kill("TERM", pid) rescue nil
+          Process.waitpid(pid) rescue nil
+        end
+      '
+    timeout_minutes: 15
+
+  - name: rails
+    description: "Rails Puma-exercising sub-suites: actioncable, actionpack system_testing, actiontext system, railties commands"
+    repo: rails/rails
+    sha: 4f118f79db9dd935c3bb722abc7a4356b4591e85
+    ruby: "4.0"
+    apt:
+      - libvips
+      - libsqlite3-dev
+    env:
+      BUNDLE_WITHOUT: "db:doc:rubocop:mdl"
+    command: |
+      (cd actioncable && bundle exec rake test) &&
+      (cd actionpack && bundle exec rake test TEST="test/dispatch/system_testing/*_test.rb") &&
+      (cd actiontext && bundle exec rake test TEST="test/system/*_test.rb") &&
+      (cd railties && bundle exec rake test TEST="test/commands/*_test.rb")
+    timeout_minutes: 20
+
+  - name: once-campfire
+    description: "Basecamp Campfire (ONCE) Rails system tests over headless Chrome + Puma"
+    repo: basecamp/once-campfire
+    sha: b48ff195ad4d7d50774db9ae563df07315cd1208
+    ruby: "4.0.10"
+    apt:
+      - libsqlite3-0
+      - sqlite3
+      - libvips
+      - curl
+      - ffmpeg
+      - redis-server
+    env:
+      RAILS_ENV: "test"
+      REDIS_URL: "redis://localhost:6379/0"
+    setup: |
+      redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes
+    command: bundle exec rails db:setup test:system
+    timeout_minutes: 20
+
+  - name: fizzy
+    description: "Basecamp Fizzy Rails system tests (SQLite mode) over headless Chrome + Puma"
+    repo: basecamp/fizzy
+    sha: a56e6f485e4a1e0efc04edaa9c825976394ba8fd
+    ruby: "4.0.10"
+    apt:
+      - libmysqlclient-dev
+      - libsqlite3-0
+      - libvips
+      - curl
+      - ffmpeg
+    env:
+      RAILS_ENV: "test"
+      DATABASE_ADAPTER: "sqlite"
+    command: bundle exec rails db:setup test:system
+    timeout_minutes: 20

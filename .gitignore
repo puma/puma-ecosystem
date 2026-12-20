@@ -1,0 +1,9 @@
+.work/
+*.puma_ci
+*.puma_ci.lock
+**/vendor/bundle/
+fixtures/thruster/thruster
+fixtures/thruster/sendfile_payload.txt
+fixtures/solid-queue/tmp/
+fixtures/solid-queue/storage/
+fixtures/solid-queue/log/

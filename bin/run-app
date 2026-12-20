@@ -1,0 +1,209 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "fileutils"
+require "optparse"
+require "rbconfig"
+require "yaml"
+
+ROOT = File.expand_path("..", __dir__)
+APPS_FILE = File.join(ROOT, "apps.yml")
+WORK_DIR = File.join(ROOT, ".work")
+
+options = {
+  puma_path: ENV["PUMA_PATH"],
+  puma_ref: ENV["PUMA_REF"],
+  workdir: nil,
+  keep_gemfile: ENV["KEEP_GEMFILE"] == "1"
+}
+
+parser = OptionParser.new do |opts|
+  opts.banner = "Usage: bin/run-app <app_name> [options]"
+  opts.on("--puma-path PATH", "Path to local puma/puma checkout") { |v| options[:puma_path] = v }
+  opts.on("--puma-ref REF", "Git ref (branch, tag, SHA, or HEAD) of puma/puma to clone") { |v| options[:puma_ref] = v }
+  opts.on("--workdir PATH", "Path to pre-checked-out target repository") { |v| options[:workdir] = v }
+  opts.on("--keep-gemfile", "Keep generated Gemfile.puma_ci after run") { options[:keep_gemfile] = true }
+  opts.on("--list", "List available apps and exit") do
+    apps = YAML.load_file(APPS_FILE).fetch("apps")
+    apps.each { |a| puts format("%-15s %s", a["name"], a["description"]) }
+    exit 0
+  end
+end
+parser.parse!(ARGV)
+
+app_name = ARGV.shift
+if app_name.nil? || app_name.empty?
+  warn parser.help
+  exit 1
+end
+
+apps = YAML.load_file(APPS_FILE).fetch("apps")
+app = apps.find { |a| a["name"] == app_name }
+abort "Unknown app '#{app_name}'. Available: #{apps.map { |a| a['name'] }.join(', ')}" unless app
+
+def run_cmd(*cmd, env: {}, chdir: nil)
+  opts = {}
+  opts[:chdir] = chdir if chdir
+  display = cmd.length == 1 ? cmd.first : cmd.join(" ")
+  warn "+ #{display}#{chdir ? " (in #{chdir})" : ""}"
+  success = system(env, *cmd, **opts)
+  abort "Command failed (exit #{$?.exitstatus}): #{display}" unless success
+end
+
+def resolve_puma(options)
+  if options[:puma_path] && !options[:puma_path].empty?
+    path = File.expand_path(options[:puma_path])
+    abort "PUMA_PATH does not exist: #{path}" unless Dir.exist?(path)
+    return path
+  end
+
+  ref = options[:puma_ref]
+  ref = "main" if ref.nil? || ref.empty?
+  safe_ref = ref.gsub(/[^a-zA-Z0-9._-]/, "_")
+  dest = File.join(WORK_DIR, "puma-#{safe_ref}")
+
+  unless Dir.exist?(File.join(dest, ".git"))
+    FileUtils.mkdir_p(WORK_DIR)
+    FileUtils.rm_rf(dest)
+    run_cmd("git", "init", dest)
+    run_cmd("git", "remote", "add", "origin", "https://github.com/puma/puma.git", chdir: dest)
+    fetch_ref = ref == "HEAD" ? "HEAD" : ref
+    run_cmd("git", "fetch", "--depth", "1", "origin", fetch_ref, chdir: dest)
+    run_cmd("git", "checkout", "--detach", "FETCH_HEAD", chdir: dest)
+  end
+
+  dest
+end
+
+def compile_puma_extension(puma_path)
+  dlext = RbConfig::CONFIG["DLEXT"]
+  target = File.join(puma_path, "lib", "puma", "puma_http11.#{dlext}")
+  ruby_stamp = File.join(puma_path, "lib", "puma", ".puma_http11_ruby_version")
+  current_ruby = "#{RUBY_ENGINE}-#{RUBY_VERSION}-#{RUBY_PLATFORM}"
+
+  if File.exist?(target) && File.exist?(ruby_stamp) && File.read(ruby_stamp).strip == current_ruby
+    warn "Puma C extension already compiled for #{current_ruby}"
+    return
+  end
+
+  ext_dir = File.join(puma_path, "ext", "puma_http11")
+  abort "Expected Puma extension directory at #{ext_dir}" unless Dir.exist?(ext_dir)
+
+  warn "Compiling Puma C extension in #{ext_dir} for #{current_ruby}..."
+  FileUtils.rm_f(File.join(ext_dir, "Makefile"))
+  Dir.glob(File.join(ext_dir, "*.{o,so,bundle,dll}")).each { |f| FileUtils.rm_f(f) }
+
+  run_cmd(RbConfig.ruby, "extconf.rb", chdir: ext_dir)
+  run_cmd("make", chdir: ext_dir)
+
+  built = File.join(ext_dir, "puma_http11.#{dlext}")
+  abort "Failed to locate compiled extension at #{built}" unless File.exist?(built)
+
+  FileUtils.cp(built, target)
+  File.write(ruby_stamp, "#{current_ruby}\n")
+end
+
+def resolve_repo_dir(app, options)
+  return nil unless app["repo"]
+
+  if options[:workdir] && !options[:workdir].empty?
+    path = File.expand_path(options[:workdir])
+    abort "Workdir does not exist: #{path}" unless Dir.exist?(path)
+    return path
+  end
+
+  dest = File.join(WORK_DIR, "apps", app["name"])
+  sha = app.fetch("sha")
+  current_sha = Dir.exist?(File.join(dest, ".git")) ? `git -C #{dest} rev-parse HEAD 2>/dev/null`.strip : nil
+
+  if current_sha != sha
+    FileUtils.mkdir_p(File.dirname(dest))
+    FileUtils.rm_rf(dest)
+    run_cmd("git", "init", dest)
+    run_cmd("git", "remote", "add", "origin", "https://github.com/#{app['repo']}.git", chdir: dest)
+    run_cmd("git", "fetch", "--depth", "1", "origin", sha, chdir: dest)
+    run_cmd("git", "checkout", "--detach", "FETCH_HEAD", chdir: dest)
+  end
+
+  dest
+end
+
+def detect_gemfile(dir, explicit)
+  if explicit && !explicit.empty?
+    path = File.join(dir, explicit)
+    abort "Configured gemfile not found: #{path}" unless File.exist?(path)
+    return explicit
+  end
+
+  %w[Gemfile gems.rb].find { |candidate| File.exist?(File.join(dir, candidate)) } ||
+    abort("No Gemfile or gems.rb found in #{dir}")
+end
+
+def detect_lockfile(dir, gemfile_name)
+  candidates = gemfile_name == "gems.rb" ? ["gems.locked", "Gemfile.lock"] : ["#{gemfile_name}.lock"]
+  candidates.find { |c| File.exist?(File.join(dir, c)) }
+end
+
+puma_path = resolve_puma(options)
+compile_puma_extension(puma_path)
+
+repo_dir = resolve_repo_dir(app, options)
+fixture_dir = app["fixture"] ? File.expand_path(app["fixture"], ROOT) : nil
+run_dir = fixture_dir || repo_dir
+abort "App '#{app_name}' must specify either 'repo' or 'fixture'" unless run_dir
+
+base_env = {
+  "PUMA_PATH" => puma_path,
+  "APP_DIR" => repo_dir.to_s,
+  "FIXTURE_DIR" => fixture_dir.to_s
+}
+(app["env"] || {}).each { |k, v| base_env[k.to_s] = v.to_s }
+
+if app["setup"] && !app["setup"].empty?
+  setup_dir = repo_dir || run_dir
+  run_cmd("bash", "-euo", "pipefail", "-c", app["setup"], env: base_env, chdir: setup_dir)
+end
+
+orig_gemfile = detect_gemfile(run_dir, app["gemfile"])
+orig_lockfile = detect_lockfile(run_dir, orig_gemfile)
+
+ci_gemfile = File.join(run_dir, "Gemfile.puma_ci")
+ci_lockfile = File.join(run_dir, "Gemfile.puma_ci.lock")
+
+File.write(ci_gemfile, <<~RUBY)
+  # frozen_string_literal: true
+  # Auto-generated by puma-ecosystem/bin/run-app
+  eval_gemfile File.expand_path(#{orig_gemfile.inspect}, __dir__)
+  orig_puma = dependencies.find { |d| d.name == "puma" }
+  dependencies.reject! { |d| d.name == "puma" }
+  puma_opts = { path: ENV.fetch("PUMA_PATH") }
+  puma_opts[:require] = false if orig_puma && orig_puma.autorequire == []
+  gem "puma", **puma_opts
+RUBY
+
+begin
+  bundle_env = base_env.merge("BUNDLE_GEMFILE" => ci_gemfile)
+
+  if orig_lockfile
+    FileUtils.cp(File.join(run_dir, orig_lockfile), ci_lockfile)
+    run_cmd("bundle", "lock", "--update", "puma", env: bundle_env, chdir: run_dir)
+  else
+    FileUtils.rm_f(ci_lockfile)
+  end
+
+  run_cmd("bundle", "install", "--jobs=4", "--retry=3", env: bundle_env, chdir: run_dir)
+
+  run_cmd(
+    "bundle", "exec", "ruby", "-rpuma", "-e",
+    'path = $LOADED_FEATURES.grep(%r{/puma\.rb$}).first; puts "Loaded Puma #{Puma::Const::PUMA_VERSION} from #{path}"',
+    env: bundle_env,
+    chdir: run_dir
+  )
+
+  run_cmd("bash", "-euo", "pipefail", "-c", app.fetch("command"), env: bundle_env, chdir: run_dir)
+ensure
+  unless options[:keep_gemfile]
+    FileUtils.rm_f(ci_gemfile)
+    FileUtils.rm_f(ci_lockfile)
+  end
+end
