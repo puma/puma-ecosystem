@@ -20,6 +20,7 @@ Defined in [`apps.yml`](apps.yml):
 | `rails` | `rails/rails` Puma-exercising sub-suites (`actioncable`, `actionpack/test/dispatch/system_testing`, `railties/test/commands`) |
 | `once-campfire` | `basecamp/once-campfire` Rails system tests (`test:system`) over headless Chrome + Puma |
 | `fizzy` | `basecamp/fizzy` Rails system tests (`test:system`, SQLite mode) over headless Chrome + Puma |
+| `mastodon` | `mastodon/mastodon` JavaScript system specs over Playwright Chromium + Puma, excluding standalone Node streaming specs |
 
 ## How It Works
 
