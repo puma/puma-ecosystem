@@ -212,3 +212,40 @@ apps:
       DATABASE_ADAPTER: "sqlite"
     command: bundle exec rails db:setup test:system
     timeout_minutes: 20
+
+  - name: mastodon
+    description: "Mastodon JavaScript system specs over Playwright Chromium + Puma"
+    repo: mastodon/mastodon
+    sha: 404178eb7d9a31ea55464c1811dff2eb26fcafe5
+    ruby: "4.0.10"
+    node: true
+    apt:
+      - postgresql
+      - redis-server
+      - libidn-dev
+      - libicu-dev
+      - libvips
+      - ffmpeg
+    env:
+      RAILS_ENV: "test"
+      BUNDLE_WITHOUT: "development:production"
+      LOCAL_DOMAIN: "localhost:3000"
+      LOCAL_HTTPS: "false"
+    setup: |
+      yarn install --immutable
+      yarn playwright install chromium
+      yarn build:production
+    command: |
+      unset DATABASE_URL REDIS_URL
+      export PATH="$(pg_config --bindir):$PATH"
+      DB_HOST=$(mktemp -d)
+      REDIS_PORT=$(ruby -rsocket -e 'TCPServer.open("127.0.0.1", 0) { |s| puts s.addr[1] }')
+      export DB_HOST REDIS_PORT
+      initdb -D "$DB_HOST" --no-sync
+      pg_ctl -D "$DB_HOST" -o "-k $DB_HOST -h ''" -l "$DB_HOST/postgres.log" start
+      redis-server --bind 127.0.0.1 --port "$REDIS_PORT" --save "" &
+      redis_pid=$!
+      trap 'kill "$redis_pid"; pg_ctl -D "$DB_HOST" stop; rm -rf "$DB_HOST"' EXIT
+      bundle exec rails db:setup
+      bundle exec rspec spec/system --tag js --tag streaming --exclude-pattern 'spec/system/streaming/**/*_spec.rb'
+    timeout_minutes: 25
