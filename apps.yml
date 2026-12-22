@@ -270,11 +270,13 @@ apps:
       - libyaml-dev
       - ffmpeg
       - libimage-exiftool-perl
+      - mkvtoolnix
     env:
       RAILS_ENV: "test"
       BUNDLE_WITHOUT: "development"
       RUBYOPT: "-W0"
       VIPS_WARNING: "0"
+      DANBOORU_DISABLE_UPLOAD_SANDBOX: "true"
       DANBOORU_SKIP_EXTRACTOR_TESTS: "true"
       DANBOORU_SECRET_KEY_BASE: "insecure"
       DANBOORU_ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY: "insecure-primary-key"
