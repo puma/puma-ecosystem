@@ -21,6 +21,7 @@ Defined in [`apps.yml`](apps.yml):
 | `once-campfire` | `basecamp/once-campfire` Rails system tests (`test:system`) over headless Chrome + Puma |
 | `fizzy` | `basecamp/fizzy` Rails system tests (`test:system`, SQLite mode) over headless Chrome + Puma |
 | `mastodon` | `mastodon/mastodon` JavaScript system specs over Playwright Chromium + Puma, excluding standalone Node streaming specs |
+| `danbooru` | `danbooru/danbooru` Puma boot/cluster/limits tests and Playwright Chromium system tests |
 
 ## How It Works
 
