@@ -310,6 +310,7 @@ apps:
       '
       export DATABASE_URL="postgresql://danbooru@127.0.0.1:${PG_PORT}/danbooru_test?pool=100"
       bundle exec rails db:test:prepare
-      bundle exec rails test test/unit/puma_test.rb test/unit/application_metrics_test.rb
+      # Exclude the oversized-URL status test: puma/puma#4368 changed oversized URIs from 400 to 414 on main.
+      bundle exec rails test test/unit/puma_test.rb test/unit/application_metrics_test.rb --exclude '/reject URLs that are too long/'
       bundle exec rails test:system:chromium
     timeout_minutes: 30
