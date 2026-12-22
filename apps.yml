@@ -293,7 +293,7 @@ apps:
       PG_PORT=$(ruby -rsocket -e 'TCPServer.open("127.0.0.1", 0) { |s| puts s.addr[1] }')
       initdb -D "$PG_DIR" --no-sync -U danbooru
       pg_ctl -D "$PG_DIR" -o "-k $PG_DIR -h 127.0.0.1 -p $PG_PORT" -l "$PG_DIR/postgres.log" start
-      npx --yes playwright@1.65.1 run-server --port 3000 --host 127.0.0.1 --unsafe >"$PW_LOG" 2>&1 &
+      npx --yes playwright@1.65.1 run-server --port 3000 --host 0.0.0.0 --unsafe >"$PW_LOG" 2>&1 &
       pw_pid=$!
       trap 'kill "$pw_pid" 2>/dev/null || true; pg_ctl -D "$PG_DIR" stop 2>/dev/null || true; rm -rf "$PG_DIR"' EXIT
       ruby -rsocket -e '
