@@ -61,7 +61,7 @@ jobs:
                 sha: a["sha"].to_s,
                 ruby: (a["ruby"] || "3.4").to_s,
                 go: !!a["go"],
-                node: !!a["node"],
+                node: a["node"].is_a?(String) ? a["node"] : (a["node"] ? "file" : ""),
                 bun: !!a["bun"],
                 apt: Array(a["apt"]).join(" "),
                 timeout_minutes: (a["timeout_minutes"] || 15).to_i
@@ -139,14 +139,20 @@ jobs:
         if: matrix.bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Set up Node.js
-        if: matrix.node
+      - name: Set up Node.js (from .nvmrc)
+        if: matrix.node == 'file'
         uses: actions/setup-node@v6
         with:
           node-version-file: target/.nvmrc
 
+      - name: Set up Node.js (${{ matrix.node }})
+        if: matrix.node != '' && matrix.node != 'file'
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+
       - name: Install Corepack
-        if: matrix.node
+        if: matrix.node == 'file'
         run: npm install -g corepack
 
       - name: Run ${{ matrix.name }} against puma@${{ needs.plan.outputs.puma_ref }}
